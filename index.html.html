@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>متابعة الطلبة - فترة المراجعات</title>
+<style>
+:root{--bg:#000;--card:#111;--ink:#fff;--muted:#9ca3af;--acc:#6366f1;--line:#2a2a2a;--ok:#10b981}
+*{box-sizing:border-box}
+body{margin:0;font-family:Tahoma,system-ui,sans-serif;background:var(--bg);color:var(--ink);padding:12px}
+.wrap{max-width:900px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+h1{font-size:20px;margin:14px 0 6px}
+h3{margin:0 0 8px;font-size:16px}
+small{color:var(--muted)}
+input,textarea,select{width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;margin:4px 0 10px}
+textarea{min-height:60px;resize:vertical}
+button{font:inherit;padding:8px 14px;border:0;border-radius:8px;background:var(--acc);color:#fff;cursor:pointer;margin:2px}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
+.tabs button{white-space:nowrap;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.tabs button.on{background:var(--acc);color:#fff}
+.grid{display:grid;grid-template-columns:1fr;gap:12px}
+@media (min-width:700px){.grid{grid-template-columns:1fr 1fr 1fr}}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.row>div{flex:1;min-width:140px}
+.top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.badge{background:var(--ok);color:#fff;padding:4px 10px;border-radius:99px;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:8px;border-bottom:1px solid var(--line);text-align:right}
+svg{display:block;max-width:100%;height:auto}
+.hint{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>متابعة الطلبة - فترة المراجعات</h1>
+  <div id="login"><div class="card"><small>جاري التحميل...</small></div></div>
+  <div id="app" hidden></div>
+</div>
+
+<script>
+// ضع هنا رابط Apps Script اللي هتنسخه بعد النشر
+const API = 'PASTE_APPS_SCRIPT_URL_HERE';
+
+const DAYS = 10;
+const NICHES = [
+  { name: 'الفترة الأولى', time: '6:00 ص - 12:00 م' },
+  { name: 'الفترة الثانية', time: '1:00 م - 4:00 م' },
+  { name: 'الفترة الثالثة', time: '4:30 م - 9:30 م' }
+];
+const COLORS = ['#6366f1', '#f59e0b', '#10b981'];
+
+let students = {};
+let cur = null;
+let day = 0;
+let READONLY = false;
+let PASS = null;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeId = id => String(id).trim().replace(/[^\w-]/g, '');
+const me = () => students[cur];
+
+function getDay(i) {
+  const s = me();
+  if (!s.days[i]) s.days[i] = { conditions: '', tasks: ['', '', ''], pct: [0, 0, 0], quiz: '', evalText: '' };
+  return s.days[i];
+}
+function calc(d) {
+  const avg = d.pct.reduce((a, b) => a + b, 0) / 3;
+  const q = Number(d.quiz) || 0;
+  const pts = Math.round(avg * 0.7 + q * 0.3);
+  const level = pts >= 75 ? 'متقدم' : pts >= 50 ? 'متوسط' : 'مبتدئ';
+  return { pts, level };
+}
+
+async function api(params) {
+  const r = await fetch(API + '?' + new URLSearchParams(params));
+  return r.json();
+}
+async function save() {
+  if (!cur || READONLY) return;
+  try {
+    // text/plain عشان نتجنب مشاكل CORS مع Apps Script
+    await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ sid: cur, name: me().name, days: me().days }) });
+  } catch (e) { console.error(e); alert('ما اتحفظش التغيير، حاول تاني'); }
+}
+
+function circle(p) {
+  const r = 30, c = 2 * Math.PI * r;
+  return `<svg width="76" height="76" viewBox="0 0 76 76">
+    <circle cx="38" cy="38" r="${r}" stroke="var(--line)" stroke-width="7" fill="none"/>
+    <circle cx="38" cy="38" r="${r}" stroke="var(--acc)" stroke-width="7" fill="none" stroke-linecap="round"
+      stroke-dasharray="${c * p / 100} ${c}" transform="rotate(-90 38 38)"/>
+    <text x="38" y="43" text-anchor="middle" font-size="14" fill="var(--ink)">${p}%</text></svg>`;
+}
+function lineChart(values, color = 'var(--acc)') {
+  const w = 300, h = 110, pad = 14;
+  const x = i => pad + i * (w - 2 * pad) / (DAYS - 1);
+  const y = v => h - pad - (v / 100) * (h - 2 * pad);
+  const pts = values.map((v, i) => `${x(i)},${y(v)}`).join(' ');
+  const dots = values.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3" fill="${color}"/>`).join('');
+  return `<svg viewBox="0 0 ${w} ${h}">
+    <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="var(--line)"/>
+    <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h - pad}" stroke="var(--line)"/>
+    <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.5"/>${dots}</svg>
+    <div class="hint">أيام المراجعة 1 - ${DAYS}</div>`;
+}
+function dailyChart() {
+  const d = getDay(day);
+  const w = 300, h = 130, base = h - 22, bw = 50;
+  const bars = d.pct.map((p, n) => {
+    const bh = (p / 100) * (base - 10);
+    const bx = 30 + n * 90;
+    return `<rect x="${bx}" y="${base - bh}" width="${bw}" height="${bh}" rx="6" fill="${COLORS[n]}"/>
+      <text x="${bx + bw / 2}" y="${base - bh - 4}" text-anchor="middle" font-size="12" fill="var(--ink)">${p}%</text>
+      <text x="${bx + bw / 2}" y="${h - 4}" text-anchor="middle" font-size="11" fill="var(--muted)">${NICHES[n].name}</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${w} ${h}"><line x1="10" y1="${base}" x2="${w - 10}" y2="${base}" stroke="var(--line)"/>${bars}</svg>`;
+}
+function trackValues(n) {
+  const s = me();
+  return Array.from({ length: DAYS }, (_, i) => (s.days[i] ? s.days[i].pct[n] : 0));
+}
+
+function refresh() {
+  const d = getDay(day);
+  NICHES.forEach((_, n) => {
+    document.getElementById('c' + n).innerHTML = circle(d.pct[n]);
+    document.getElementById('t' + n).innerHTML = lineChart(trackValues(n), COLORS[n]);
+    document.getElementById('p' + n).textContent = d.pct[n];
+  });
+  document.getElementById('daily').innerHTML = dailyChart();
+  const r = calc(d);
+  document.getElementById('pts').textContent = r.pts;
+  document.getElementById('lvl').textContent = r.level;
+  document.getElementById('lvl2').textContent = r.level;
+}
+
+function renderLogin() {
+  READONLY = false;
+  document.getElementById('login').innerHTML = `
+    <div class="card">
+      <h3>تسجيل الدخول / تسجيل طالب جديد</h3>
+      <label>رقم الطالب</label><input id="sid" inputmode="numeric">
+      <label>اسم الطالب</label><input id="sname">
+      <button onclick="register()">دخول</button>
+      <div style="margin-top:14px"><button class="ghost" onclick="teacher()">لوحة المدرس</button></div>
+    </div>`;
+  document.getElementById('login').hidden = false;
+  document.getElementById('app').hidden = true;
+}
+
+async function register() {
+  const sid = safeId(document.getElementById('sid').value);
+  const name = document.getElementById('sname').value.trim();
+  if (!sid || !name) { alert('من فضلك اكتب الرقم والاسم'); return; }
+  try {
+    const res = await api({ action: 'get', sid });
+    students[sid] = res.student || { sid, name, days: {} };
+  } catch (e) { alert('تعذر الاتصال بالسيرفر'); return; }
+  cur = sid; day = 0;
+  await save();
+  renderApp();
+}
+
+function logout() { cur = null; READONLY = false; renderLogin(); }
+
+function renderApp() {
+  const s = me();
+  const d = getDay(day);
+  const tabs = Array.from({ length: DAYS }, (_, i) =>
+    `<button class="${i === day ? 'on' : ''}" onclick="goDay(${i})">يوم ${i + 1}</button>`).join('');
+  const niches = NICHES.map((nc, n) => `
+    <div class="card">
+      <h3>${nc.name} <small>${nc.time}</small></h3>
+      <div class="row">
+        <div id="c${n}" style="flex:0 0 auto">${circle(d.pct[n])}</div>
+        <div>
+          <small>نسبة الإنجاز: <span id="p${n}">${d.pct[n]}</span>%</small>
+          <input type="range" min="0" max="100" value="${d.pct[n]}" oninput="setPct(${n}, this.value)">
+        </div>
+      </div>
+      <label>تاسك اليوم</label>
+      <input value="${esc(d.tasks[n])}" oninput="setTask(${n}, this.value)" placeholder="اكتب تاسك اليوم">
+      <small>منحنى التتبع</small>
+      <div id="t${n}">${lineChart(trackValues(n), COLORS[n])}</div>
+    </div>`).join('');
+
+  document.getElementById('app').innerHTML = `
+    <div class="card top">
+      <div><b>${esc(s.name)}</b> <small>رقم: ${esc(cur)}</small> ${READONLY ? '<small>(عرض فقط)</small>' : ''}</div>
+      <div><span class="badge">المستوى: <span id="lvl">${calc(d).level}</span></span>
+      ${READONLY ? '<button class="ghost" onclick="teacher()">رجوع للوحة المدرس</button>' : '<button class="ghost" onclick="logout()">خروج</button>'}</div>
+    </div>
+    <div class="tabs">${tabs}</div>
+    <div class="card">
+      <h3>شروط اليوم ${day + 1}</h3>
+      <textarea oninput="setField('conditions', this.value)" placeholder="اكتب شروط هذا اليوم">${esc(d.conditions)}</textarea>
+    </div>
+    <div class="grid">${niches}</div>
+    <div class="card">
+      <h3>منحنى اليوم لكل الفترات</h3>
+      <div id="daily">${dailyChart()}</div>
+      <small>النقاط: <b id="pts">${calc(d).pts}</b> - المستوى: <span id="lvl2">${calc(d).level}</span></small>
+    </div>
+    <div class="card">
+      <h3>تقييم اليوم</h3>
+      <div class="row">
+        <div><label>درجة الكويز (من 100)</label>
+          <input type="number" min="0" max="100" value="${esc(d.quiz)}" oninput="setField('quiz', this.value)"></div>
+        <div><label>تقييم اليوم</label>
+          <input value="${esc(d.evalText)}" oninput="setField('evalText', this.value)"></div>
+      </div>
+    </div>`;
+  document.getElementById('login').hidden = true;
+  document.getElementById('app').hidden = false;
+  if (READONLY) document.querySelectorAll('#app input, #app textarea').forEach(e => e.disabled = true);
+  refresh();
+}
+
+async function teacher() {
+  if (!PASS) PASS = localStorage.getItem('teacherPass') || prompt('كلمة سر المدرس');
+  if (!PASS) return;
+  let res;
+  try { res = await api({ action: 'list', pass: PASS }); }
+  catch (e) { alert('تعذر الاتصال بالسيرفر'); return; }
+  if (res.error) { PASS = null; localStorage.removeItem('teacherPass'); alert('كلمة السر غلط'); return; }
+  localStorage.setItem('teacherPass', PASS);
+  students = {};
+  res.students.forEach(s => { students[s.sid] = s; });
+  const opts = Array.from({ length: DAYS }, (_, i) => `<option value="${i}">يوم ${i + 1}</option>`).join('');
+  document.getElementById('login').innerHTML = `
+    <div class="card">
+      <div class="top"><h3>لوحة المدرس - كل الطلبة</h3>
+        <div><select id="tday" onchange="fillTeacher()" style="padding:6px;border-radius:8px;width:auto">${opts}</select>
+        <button class="ghost" onclick="teacher()">تحديث</button>
+        <button class="ghost" onclick="PASS=null;localStorage.removeItem('teacherPass');renderLogin()">خروج</button></div></div>
+      <div id="trows"></div>
+    </div>`;
+  document.getElementById('login').hidden = false;
+  document.getElementById('app').hidden = true;
+  fillTeacher();
+}
+
+function fillTeacher() {
+  const i = Number(document.getElementById('tday')?.value || 0);
+  const rows = Object.values(students).map(s => {
+    const d = (s.days && s.days[i]) || { pct: [0, 0, 0], quiz: '', evalText: '' };
+    const pct = d.pct || [0, 0, 0];
+    const r = calc({ pct, quiz: d.quiz });
+    return `<tr><td><button class="ghost" onclick="viewStudent('${esc(s.sid)}')">${esc(s.name)}</button></td>
+      <td>${esc(s.sid)}</td><td>${pct.map(p => p + '%').join(' / ')}</td>
+      <td>${r.pts}</td><td>${r.level}</td><td>${esc(d.quiz)}</td><td>${esc(d.evalText)}</td></tr>`;
+  }).join('');
+  document.getElementById('trows').innerHTML = rows
+    ? `<table><tr><th>الاسم</th><th>الرقم</th><th>الفترات</th><th>النقاط</th><th>المستوى</th><th>الكويز</th><th>التقييم</th></tr>${rows}</table>`
+    : '<small>لا يوجد طلبة مسجلين بعد</small>';
+}
+
+function viewStudent(sid) {
+  cur = sid; day = 0; READONLY = true;
+  renderApp();
+}
+
+function goDay(i) { day = i; renderApp(); }
+function setPct(n, v) { getDay(day).pct[n] = Number(v); refresh(); save(); }
+function setTask(n, v) { getDay(day).tasks[n] = v; save(); }
+function setField(k, v) {
+  const d = getDay(day);
+  d[k] = k === 'quiz' ? Math.max(0, Math.min(100, Number(v) || 0)) : v;
+  refresh();
+  save();
+}
+
+if (location.hash === '#teacher') teacher(); else renderLogin();
+</script>
+</body>
+</html>
